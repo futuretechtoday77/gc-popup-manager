@@ -9,6 +9,8 @@ export interface DiscountEmailRecord {
   code: string;
   endsAt: string;
   discountId: string;
+  // Tiered offers: every code issued for this email (first = code).
+  codes?: Array<{ code: string; label: string; discountId: string }>;
 }
 
 // Discount state for a submission, stored in its OWN key — never inside

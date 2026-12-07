@@ -245,6 +245,9 @@ export function toPublicConfig(popup: Popup): PublicPopupConfig {
             errorText:
               popup.discountOffer.errorText || DEFAULT_DISCOUNT_ERROR_TEXT,
             replacesReferrerCode: popup.discountOffer.replacesReferrerCode === true,
+            ...(popup.discountOffer.codeNote
+              ? { codeNote: popup.discountOffer.codeNote }
+              : {}),
           },
         }
       : {}),

@@ -9,6 +9,7 @@ import {
   countCustomerOrders,
   generateCode,
   emailHash8,
+  deleteDiscount,
 } from "@/lib/shopify";
 import {
   hashEmail,
@@ -22,7 +23,41 @@ import {
   addToRegistry,
   saveSubmissionDiscount,
 } from "@/lib/discount";
-import type { Submission } from "@/lib/types";
+import type { Submission, DiscountOffer, IssuedCode } from "@/lib/types";
+import type { DiscountEmailRecord } from "@/lib/discount";
+
+// A tiered offer issues one code per tier; a plain offer is one tier.
+function offerParts(offer: DiscountOffer): Array<{ label: string; offer: DiscountOffer }> {
+  if (offer.appliesTo === "products" && offer.tiers && offer.tiers.length > 0) {
+    return offer.tiers.map((t) => ({
+      label: t.label,
+      offer: { ...offer, value: t.value, productIds: t.productIds, tiers: undefined },
+    }));
+  }
+  return [{ label: "", offer }];
+}
+
+function recordCodes(rec: DiscountEmailRecord): Array<{ code: string; label: string }> {
+  if (rec.codes && rec.codes.length > 0) {
+    return rec.codes.map((c) => ({ code: c.code, label: c.label }));
+  }
+  return [{ code: rec.code, label: "" }];
+}
+
+function existingResponse(rec: DiscountEmailRecord, offer: DiscountOffer) {
+  const codes = recordCodes(rec);
+  return json({
+    status: "existing",
+    code: rec.code,
+    codes,
+    endsAt: rec.endsAt,
+    shopUrl: appendCode(
+      offer.shopUrl,
+      codes.map((c) => c.code).join(","),
+      offer.replacesReferrerCode === true,
+    ),
+  });
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -144,14 +179,7 @@ export async function POST(req: NextRequest) {
   //    it as "existing".
   const existing = await getEmailRecord(popup.id, hash);
   if (existing && new Date(existing.endsAt).getTime() > Date.now()) {
-    return withCors(
-      json({
-        status: "existing",
-        code: existing.code,
-        endsAt: existing.endsAt,
-        shopUrl: appendCode(offer.shopUrl, existing.code, offer.replacesReferrerCode === true),
-      }),
-    );
+    return withCors(existingResponse(existing, offer));
   }
 
   // Short lock on this identity to prevent a double-click race.
@@ -160,14 +188,7 @@ export async function POST(req: NextRequest) {
     // A concurrent claim may have just written the record.
     const again = await getEmailRecord(popup.id, hash);
     if (again && new Date(again.endsAt).getTime() > Date.now()) {
-      return withCors(
-        json({
-          status: "existing",
-          code: again.code,
-          endsAt: again.endsAt,
-          shopUrl: appendCode(offer.shopUrl, again.code, offer.replacesReferrerCode === true),
-        }),
-      );
+      return withCors(existingResponse(again, offer));
     }
     return withCors(error("Claim already in progress, please retry", 409));
   }
@@ -209,35 +230,48 @@ export async function POST(req: NextRequest) {
     const endsAtIso = endsAt.toISOString();
     const titleHash = emailHash8(email);
 
-    let code = generateCode(offer.codePrefix);
-    let result = await createDiscountCode({
-      popupId: popup.id,
-      emailHash: titleHash,
-      code,
-      startsAt: startsAtIso,
-      endsAt: endsAtIso,
-      offer,
-    });
-    if (!result.ok && result.collision) {
-      code = generateCode(offer.codePrefix);
-      result = await createDiscountCode({
+    // One Shopify code per tier (a plain offer is a single tier). If any tier
+    // fails, delete the codes already made so a retry starts clean.
+    const issued: IssuedCode[] = [];
+    for (const part of offerParts(offer)) {
+      let code = generateCode(offer.codePrefix);
+      let result = await createDiscountCode({
         popupId: popup.id,
         emailHash: titleHash,
         code,
         startsAt: startsAtIso,
         endsAt: endsAtIso,
-        offer,
+        offer: part.offer,
       });
+      if (!result.ok && result.collision) {
+        code = generateCode(offer.codePrefix);
+        result = await createDiscountCode({
+          popupId: popup.id,
+          emailHash: titleHash,
+          code,
+          startsAt: startsAtIso,
+          endsAt: endsAtIso,
+          offer: part.offer,
+        });
+      }
+      if (!result.ok || !result.discountId) {
+        // 8. Any Shopify failure → failed, HTTP 200. Never block the opt-in.
+        console.error("[discount/claim] create failed:", result.error);
+        for (const done of issued) {
+          try {
+            await deleteDiscount(done.discountId);
+          } catch (delErr) {
+            console.error("[discount/claim] rollback delete failed", delErr);
+          }
+        }
+        await markStatus(submission.id, "failed");
+        return withCors(json({ status: "failed" }));
+      }
+      issued.push({ code, label: part.label, discountId: result.discountId });
     }
 
-    if (!result.ok || !result.discountId) {
-      // 8. Any Shopify failure → failed, HTTP 200. Never block the opt-in.
-      console.error("[discount/claim] create failed:", result.error);
-      await markStatus(submission.id, "failed");
-      return withCors(json({ status: "failed" }));
-    }
-
-    const discountId = result.discountId;
+    const first = issued[0];
+    const tiered = issued.length > 1 || issued[0].label !== "";
 
     // Persist the email record (TTL until endsAt + 1 day).
     const ttlSeconds =
@@ -245,32 +279,50 @@ export async function POST(req: NextRequest) {
     await saveEmailRecord(
       popup.id,
       hash,
-      { code, endsAt: endsAtIso, discountId },
+      {
+        code: first.code,
+        endsAt: endsAtIso,
+        discountId: first.discountId,
+        ...(tiered ? { codes: issued } : {}),
+      },
       ttlSeconds,
     );
 
     // Registry (so cleanup can safely find GCPM-created codes).
-    await addToRegistry(
-      discountId,
-      { code, popupId: popup.id, endsAt: endsAtIso },
-      endsAt.getTime(),
-    );
+    for (const it of issued) {
+      await addToRegistry(
+        it.discountId,
+        { code: it.code, popupId: popup.id, endsAt: endsAtIso },
+        endsAt.getTime(),
+      );
+    }
 
-    // Count toward the daily cap only on success.
+    // Count toward the daily cap only on success (one opt-in = one count).
     await incrCap(popup.id);
 
     // Record the issued discount in its own key (never the submission key).
     await saveSubmissionDiscount(submission.id, {
-      discount: { code, endsAt: endsAtIso, discountId, issuedAt: nowIso() },
+      discount: {
+        code: first.code,
+        endsAt: endsAtIso,
+        discountId: first.discountId,
+        issuedAt: nowIso(),
+        ...(tiered ? { codes: issued } : {}),
+      },
       discountStatus: "issued",
     });
 
     return withCors(
       json({
         status: "issued",
-        code,
+        code: first.code,
+        codes: issued.map((c) => ({ code: c.code, label: c.label })),
         endsAt: endsAtIso,
-        shopUrl: appendCode(offer.shopUrl, code, offer.replacesReferrerCode === true),
+        shopUrl: appendCode(
+          offer.shopUrl,
+          issued.map((c) => c.code).join(","),
+          offer.replacesReferrerCode === true,
+        ),
       }),
     );
   } catch (err) {

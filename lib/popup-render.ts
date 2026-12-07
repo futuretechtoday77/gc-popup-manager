@@ -357,7 +357,13 @@ export function buildPopup(cfg: RenderConfig): { css: string; html: string } {
 // text. Escapes content and converts newlines to <br>; never renders HTML.
 export function successHtml(
   text: string,
-  opts?: { code?: string; shopUrl?: string; shopLabel?: string },
+  opts?: {
+    code?: string;
+    shopUrl?: string;
+    shopLabel?: string;
+    codes?: Array<{ code: string; label?: string }>;
+    note?: string;
+  },
 ): string {
   function esc(v: any): string {
     return String(v == null ? "" : v)
@@ -370,11 +376,31 @@ export function successHtml(
   var safe = esc(text).replace(/\n/g, "<br>");
   var out = '<div class="gcpm-thanks" role="status">' + safe;
   var code = opts && opts.code ? String(opts.code) : "";
-  if (code) {
-    out +=
-      '<div class="gcpm-code-wrap"><span class="gcpm-code" data-gcpm-code>' +
-      esc(code) +
-      "</span></div>";
+  var list = opts && opts.codes && opts.codes.length ? opts.codes : null;
+  if (code || list) {
+    if (list && (list.length > 1 || list[0].label)) {
+      for (var i = 0; i < list.length; i++) {
+        out +=
+          '<div class="gcpm-code-wrap">' +
+          (list[i].label
+            ? '<div style="font-size:13px;font-weight:600;margin:0 0 4px">' + esc(list[i].label) + "</div>"
+            : "") +
+          '<span class="gcpm-code" data-gcpm-code>' +
+          esc(list[i].code) +
+          "</span></div>";
+      }
+    } else {
+      out +=
+        '<div class="gcpm-code-wrap"><span class="gcpm-code" data-gcpm-code>' +
+        esc(code || (list && list[0].code)) +
+        "</span></div>";
+    }
+    if (opts && opts.note) {
+      out +=
+        '<div style="font-size:12.5px;font-weight:400;color:#4b5563;margin:4px 0 10px;line-height:1.4">' +
+        esc(opts.note) +
+        "</div>";
+    }
     if (opts && opts.shopUrl && /^https?:\/\//i.test(String(opts.shopUrl))) {
       out +=
         '<a class="gcpm-shop" data-gcpm-shop href="' +

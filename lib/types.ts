@@ -113,6 +113,27 @@ export interface DiscountOffer {
   // Shown in the thank-you step when no code could be issued (Shopify failure,
   // daily cap or an ineligible customer).
   errorText: string;
+  // Optional tiers: different values for different products from ONE opt-in
+  // (e.g. 30% on the can, 10% on the bag). Each tier becomes its own Shopify
+  // code (Shopify basic codes carry one value). Requires appliesTo "products";
+  // when present, top-level value/productIds are derived from the tiers.
+  tiers?: DiscountTier[];
+  // Optional line under the code(s) in the thank-you step, e.g. how to get
+  // the code back later. Public (sent to the embed).
+  codeNote?: string;
+}
+
+export interface DiscountTier {
+  label: string; // shown beside the code, e.g. "Seed cans"
+  value: number; // same unit as the offer type
+  productIds: string[]; // Product or ProductVariant GIDs
+}
+
+// One issued code within a (possibly tiered) claim.
+export interface IssuedCode {
+  code: string;
+  label: string;
+  discountId: string;
 }
 
 // Optional switchable SMS variant of the opt-in form. Email stays required in
@@ -239,6 +260,7 @@ export interface Submission {
     endsAt: string;
     discountId: string;
     issuedAt: string;
+    codes?: IssuedCode[]; // tiered offers: every code issued, first = code
   } | null;
   discountStatus?:
     | "issued"
@@ -276,6 +298,7 @@ export interface PublicPopupConfig {
     shopUrl: string;
     errorText: string;
     replacesReferrerCode: boolean;
+    codeNote?: string;
   };
   // Present ONLY when the popup enables the switchable SMS form. Labels only.
   smsForm?: {

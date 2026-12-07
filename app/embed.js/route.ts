@@ -296,9 +296,16 @@ const SCRIPT = String.raw`(function () {
             if (!cerr && (status === "issued" || status === "existing") && code) {
               markClaimed();
               if (target) {
+                var codeList = cdata.codes && cdata.codes.length ? cdata.codes : null;
                 target.innerHTML = successHtml(
                   hasSuccessText ? successText : "Thanks! Your submission was received.",
-                  { code: code, shopUrl: cdata.shopUrl || "", shopLabel: "Shop now with my code" }
+                  {
+                    code: code,
+                    codes: codeList,
+                    note: (cfg.discount && cfg.discount.codeNote) || "",
+                    shopUrl: cdata.shopUrl || "",
+                    shopLabel: codeList && codeList.length > 1 ? "Shop now with my codes" : "Shop now with my code"
+                  }
                 );
               }
               return;

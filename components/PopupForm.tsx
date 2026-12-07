@@ -79,6 +79,20 @@ interface DiscountOfferValue {
   dailyCap: string;
   shopUrl: string;
   errorText: string;
+  // Tiers as JSON text: [{"label":"Cans","value":30,"productIds":["gid://..."]}]
+  tiersJson: string;
+  codeNote: string;
+}
+
+function parseTiers(s: string): DiscountOffer["tiers"] {
+  const t = s.trim();
+  if (!t) return undefined;
+  try {
+    const arr = JSON.parse(t);
+    return Array.isArray(arr) && arr.length ? arr : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 interface SmsFormValue {
@@ -108,6 +122,8 @@ function emptyDiscountOffer(): DiscountOfferValue {
     dailyCap: "200",
     shopUrl: "",
     errorText: DEFAULT_DISCOUNT_ERROR_TEXT,
+    tiersJson: "",
+    codeNote: "",
   };
 }
 
@@ -230,6 +246,10 @@ export function fromPopup(p: Popup): PopupFormValue {
           dailyCap: String(p.discountOffer.dailyCap),
           shopUrl: p.discountOffer.shopUrl,
           errorText: p.discountOffer.errorText || DEFAULT_DISCOUNT_ERROR_TEXT,
+          tiersJson: p.discountOffer.tiers && p.discountOffer.tiers.length
+            ? JSON.stringify(p.discountOffer.tiers, null, 2)
+            : "",
+          codeNote: p.discountOffer.codeNote || "",
         }
       : emptyDiscountOffer(),
     smsForm: p.smsForm
@@ -267,6 +287,8 @@ export function toPayload(v: PopupFormValue): Record<string, unknown> {
     dailyCap: d.dailyCap.trim() === "" ? 200 : Number(d.dailyCap) || 0,
     shopUrl: d.shopUrl.trim(),
     errorText: d.errorText.trim() || DEFAULT_DISCOUNT_ERROR_TEXT,
+    ...(parseTiers(d.tiersJson) ? { tiers: parseTiers(d.tiersJson) } : {}),
+    ...(d.codeNote.trim() ? { codeNote: d.codeNote.trim() } : {}),
   };
   const smsForm: SmsFormSettings = {
     enabled: v.smsForm.enabled,
@@ -966,6 +988,36 @@ export default function PopupForm({
                       inputMode="numeric"
                     />
                   </div>
+                </div>
+
+                {v.discountOffer.appliesTo === "products" && (
+                  <div>
+                    <label className={label}>
+                      Tiers (optional): a different value per product group
+                    </label>
+                    <textarea
+                      className={input + " min-h-24 font-mono text-xs"}
+                      value={v.discountOffer.tiersJson}
+                      onChange={(e) => setDiscount("tiersJson", e.target.value)}
+                      placeholder='[{"label":"Seed cans","value":30,"productIds":["gid://shopify/Product/1"]},{"label":"32oz bags","value":10,"productIds":["gid://shopify/Product/2"]}]'
+                      spellCheck={false}
+                    />
+                    <p className="mt-1 text-xs text-gray-500">
+                      Each tier becomes its own code; the visitor sees all of
+                      them and the Shop link applies them together. Leave empty
+                      for one code with the value above.
+                    </p>
+                  </div>
+                )}
+
+                <div>
+                  <label className={label}>Line under the code (optional)</label>
+                  <input
+                    className={input}
+                    value={v.discountOffer.codeNote}
+                    onChange={(e) => setDiscount("codeNote", e.target.value)}
+                    placeholder="Lost it? Click the Holiday offer tab on the site and enter the same email."
+                  />
                 </div>
 
                 <div>

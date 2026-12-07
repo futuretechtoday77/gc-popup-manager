@@ -11,6 +11,7 @@ import type {
   PopupTrigger,
   FieldKey,
   DiscountOffer,
+  DiscountTier,
   SmsFormSettings,
 } from "./types";
 import {
@@ -427,6 +428,39 @@ export function validateDiscountOffer(raw: unknown): DiscountValidation {
       };
     }
   }
+  // Optional tiers: one code per tier, each with its own value and products.
+  let tiers: DiscountTier[] | undefined;
+  if (Array.isArray(o.tiers) && o.tiers.length > 0) {
+    if (appliesTo !== "products") {
+      return { ok: false, error: 'discountOffer.tiers require appliesTo "products"' };
+    }
+    if (o.tiers.length > 5) {
+      return { ok: false, error: "discountOffer.tiers allows at most 5 tiers" };
+    }
+    tiers = [];
+    for (let i = 0; i < o.tiers.length; i++) {
+      const t = (o.tiers[i] || {}) as Record<string, unknown>;
+      const tv = Number(t.value);
+      const okValue = type === "percent" ? tv >= 1 && tv <= 90 : tv > 0;
+      if (!Number.isFinite(tv) || !okValue) {
+        return { ok: false, error: `discountOffer.tiers[${i}].value is out of range` };
+      }
+      const tp = toStringArray(t.productIds);
+      if (tp.length === 0) {
+        return { ok: false, error: `discountOffer.tiers[${i}].productIds is required` };
+      }
+      for (const gid of tp) {
+        if (!PRODUCT_GID_RE.test(gid) && !VARIANT_GID_RE.test(gid)) {
+          return { ok: false, error: `discountOffer.tiers[${i}].productIds contains an invalid GID: ${gid}` };
+        }
+      }
+      tiers.push({ label: sanitize(t.label, 60) || `Tier ${i + 1}`, value: tv, productIds: tp });
+    }
+    // Keep the flat fields meaningful for older readers: union of products,
+    // the largest value.
+    productIds.splice(0, productIds.length, ...Array.from(new Set(tiers.flatMap((t) => t.productIds))));
+  }
+
   if (appliesTo === "products" && productIds.length === 0) {
     return {
       ok: false,
@@ -512,6 +546,8 @@ export function validateDiscountOffer(raw: unknown): DiscountValidation {
       dailyCap: dailyCapRaw,
       shopUrl,
       errorText,
+      ...(tiers ? { tiers } : {}),
+      ...(sanitize(o.codeNote, 300) ? { codeNote: sanitize(o.codeNote, 300) } : {}),
     },
   };
 }
